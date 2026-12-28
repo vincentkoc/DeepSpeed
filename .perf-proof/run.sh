@@ -9,8 +9,8 @@ proof=$(pwd -P)/.perf-proof
 baseline="$RUNNER_TEMP/affine-baseline"
 candidate="$RUNNER_TEMP/affine-candidate"
 
-test "$(git rev-parse HEAD^)" = "7e94fa7ed16dfe4c638f217cf2674c7cbaf62688"
-test "$(git rev-parse HEAD~2)" = "$base"
+test "$(git rev-parse HEAD^)" = "cb3464a2b23a3af570220d895ab3d734d0706c6d"
+test "$(git rev-parse HEAD~3)" = "$base"
 test "$(git ls-tree --name-only HEAD:.github/workflows)" = affine-box-proof.yml
 test "$(git diff --name-only "$base" HEAD -- deepspeed tests requirements)" = ""
 printf '%s  %s\n' "$patch_digest" "$proof/candidate.patch" | sha256sum --check
@@ -51,7 +51,7 @@ run_tests() (
 )
 
 run_tests "$baseline" before
-PYTHONPATH="$baseline" python "$proof/profile.py" --tree "$baseline" --profile
+PYTHONPATH="$baseline" python "$proof/profile_workload.py" --tree "$baseline" --profile
 
 git -C "$candidate" apply --check "$proof/candidate.patch"
 git -C "$candidate" apply "$proof/candidate.patch"
