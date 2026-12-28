@@ -1,0 +1,113 @@
+--- a/deepspeed/checkpoint/affine_transfer.py
++++ b/deepspeed/checkpoint/affine_transfer.py
+@@ -579,6 +579,47 @@
+     return _emit(prepared, choices, budget)
+ 
+ 
++def _integer_tuple(value) -> bool:
++    return type(value) is tuple and all(type(item) is int for item in value)
++
++
++def _map_preparation_key(map_: ParamAffineMap, budget: PlanBudget):
++    # Snapshot canonical metadata. Mutable pieces and noncanonical inputs must not become keys.
++    logical_shape = map_.logical_shape
++    if not _integer_tuple(logical_shape) or len(logical_shape) > budget.max_ndim:
++        return None
++    if type(map_.shard_shapes) is not dict or type(map_.pieces_by_rank) is not dict:
++        return None
++    if any(type(pieces) is not list for pieces in map_.pieces_by_rank.values()):
++        return None
++    if sum(map(len, map_.pieces_by_rank.values())) > budget.max_pieces_per_map:
++        return None
++
++    shards = tuple(map_.shard_shapes.items())
++    if any(type(rank) is not int or not _integer_tuple(shape) for rank, shape in shards):
++        return None
++    piece_table = []
++    for rank, pieces in map_.pieces_by_rank.items():
++        if type(rank) is not int:
++            return None
++        keys = []
++        for piece in pieces:
++            if type(piece) is not AffinePiece:
++                return None
++            shape, source_strides, dest_strides = piece.shape, piece.source_strides, piece.dest_strides
++            source_offset, dest_offset = piece.source_offset, piece.dest_offset
++            locations, scale = piece.locations, piece.scale
++            if not (_integer_tuple(shape) and _integer_tuple(source_strides) and _integer_tuple(dest_strides)):
++                return None
++            if type(source_offset) is not int or type(dest_offset) is not int or type(scale) is not float:
++                return None
++            if type(locations) is not frozenset or any(type(location) is not int for location in locations):
++                return None
++            keys.append((shape, source_offset, source_strides, dest_offset, dest_strides, locations, scale))
++        piece_table.append((rank, tuple(keys)))
++    return logical_shape, shards, tuple(piece_table)
++
++
+ def plan_transfers(pairs: Mapping[str, Tuple[ParamAffineMap, ParamAffineMap]],
+                    limits: Optional[PlanBudget] = None,
+                    *,
+@@ -635,9 +676,29 @@
+             raise AffineTransferError('min_split_bytes needs element_size: the maps count elements, not bytes')
+ 
+     prepared = {}
++    prepared_by_layout = {}
++    seen_shapes = set()
++    share_preparation = len(names) > 1 and type(budget) is PlanBudget
+     for name in names:
+         target_map, source_map = pairs[name]
+-        prepared[name] = _prepare(target_map, source_map, budget)
++        key = None
++        if share_preparation and type(target_map) is ParamAffineMap and type(source_map) is ParamAffineMap:
++            shape = target_map.logical_shape
++            if _integer_tuple(shape):
++                # Only build full keys after a shape repeats. Unique layouts avoid the extra walk.
++                if shape in seen_shapes:
++                    target_key = _map_preparation_key(target_map, budget)
++                    source_key = _map_preparation_key(source_map, budget)
++                    if target_key is not None and source_key is not None:
++                        key = target_key, source_key
++                else:
++                    seen_shapes.add(shape)
++        if key is not None and key in prepared_by_layout:
++            prepared[name] = prepared_by_layout[key]
++        else:
++            prepared[name] = _prepare(target_map, source_map, budget)
++            if key is not None:
++                prepared_by_layout[key] = prepared[name]
+ 
+     entries: List[Tuple[Tuple[object, ...], str, int, _Intersection]] = []
+     for name in names:
+--- a/tests/unit/checkpoint/test_affine_replica_policy.py
++++ b/tests/unit/checkpoint/test_affine_replica_policy.py
+@@ -208,6 +208,29 @@
+                                'w': 4
+                            })
+     assert _sources(plans) == {'pinned': [0], 'w': [1]}
++
++
++def test_repeated_shapes_do_not_hide_different_piece_layouts():
++    shape = (4, )
++    target = replicated_map(shape, 1)
++    changed = contiguous_split_map(shape, [2, 2], 0)
++    changed.pieces_by_rank[0][0].source_offset = 2
++    changed.pieces_by_rank[1][0].source_offset = 0
++    pairs = {
++        'first': (target, contiguous_split_map(shape, [2, 2], 0)),
++        'second': (target, contiguous_split_map(shape, [2, 2], 0)),
++        'third': (target, contiguous_split_map(shape, [2, 2], 0)),
++        'updated': (target, changed),
++    }
++
++    plans = plan_transfers(pairs)
++    assert plans['first'] == plans['second'] == plans['third']
++    assert plans['updated'] == plan_transfer(target, changed)
++    assert plans['updated'] != plans['third']
++
++    changed.pieces_by_rank[0][0].source_offset = 0
++    with pytest.raises(AffineTransferError):
++        plan_transfers(pairs)
+ 
+ 
+ def test_default_policy_spreads_equal_regions_over_holders():
