@@ -9,7 +9,8 @@ proof=$(pwd -P)/.perf-proof
 baseline="$RUNNER_TEMP/affine-baseline"
 candidate="$RUNNER_TEMP/affine-candidate"
 
-test "$(git rev-parse HEAD^)" = "$base"
+test "$(git rev-parse HEAD^)" = "7e94fa7ed16dfe4c638f217cf2674c7cbaf62688"
+test "$(git rev-parse HEAD~2)" = "$base"
 test "$(git ls-tree --name-only HEAD:.github/workflows)" = affine-box-proof.yml
 test "$(git diff --name-only "$base" HEAD -- deepspeed tests requirements)" = ""
 printf '%s  %s\n' "$patch_digest" "$proof/candidate.patch" | sha256sum --check
