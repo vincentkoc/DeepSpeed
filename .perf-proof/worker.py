@@ -3,6 +3,7 @@ import cProfile
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import pstats
 import resource
@@ -74,19 +75,27 @@ def run_plan():
                           element_size=element_size)
 
 
-for _ in range(2):
-    run_plan()
-print(json.dumps({"ready": str(tree), "torch": str(torch.__version__)}), flush=True)
+def processor():
+    # /proc/self/stat field 39 is the CPU the process last ran on.
+    fields = Path("/proc/self/stat").read_text().rpartition(")")[2].split()
+    return int(fields[36])
+
+
+(assigned_cpu,) = os.sched_getaffinity(0)
+assert processor() == assigned_cpu
+print(json.dumps({"ready": str(tree), "torch": str(torch.__version__), "cpu": assigned_cpu}), flush=True)
 
 for command in sys.stdin:
     if command.rstrip() == "stop":
         break
     assert command.rstrip() == "trial"
+    assert processor() == assigned_cpu
     wall_start = time.perf_counter_ns()
     cpu_start = time.process_time_ns()
     plans = run_plan()
     cpu_ms = (time.process_time_ns() - cpu_start) / 1e6
     wall_ms = (time.perf_counter_ns() - wall_start) / 1e6
+    assert processor() == assigned_cpu and os.sched_getaffinity(0) == {assigned_cpu}
     assert len(plans) == len(pairs) == 290
     segments = sum(len(value.segments) for value in plans.values())
     elements = sum(value.moved_elements for value in plans.values())
@@ -98,4 +107,4 @@ for command in sys.stdin:
     if sys.platform != "darwin":
         rss *= 1024
     print(json.dumps({"cpu_ms": cpu_ms, "wall_ms": wall_ms,
-                      "digest": digest, "rss_mib": rss / (1024 * 1024)}), flush=True)
+                      "digest": digest, "rss_mib": rss / (1024 * 1024), "cpu": assigned_cpu}), flush=True)

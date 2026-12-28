@@ -9,6 +9,14 @@ import sys
 script = Path(sys.argv[1]).read_text()
 trees = [Path(path).resolve() for path in sys.argv[2:]]
 assert len(trees) == 2
+available = sorted(os.sched_getaffinity(0))
+selected_cpu = available[-1]
+os.sched_setaffinity(0, {selected_cpu})
+assert os.sched_getaffinity(0) == {selected_cpu}
+trial_count = 11
+cold_pairs = 2
+print(json.dumps({"original_affinity": available, "pinned_cpu": selected_cpu,
+                  "paired_trials": trial_count, "included_cold_pairs": cold_pairs}), flush=True)
 workers = []
 results = [[], []]
 error_count = 0
@@ -29,14 +37,17 @@ try:
                                   bufsize=1, text=True)
         workers.append(worker)
     assert [receive(proc, 90) for proc in workers] == [
-        {"ready": str(tree), "torch": "2.10.0+cpu"} for tree in trees
+        {"ready": str(tree), "torch": "2.10.0+cpu", "cpu": selected_cpu} for tree in trees
     ]
-    for index in range(9):
+    for index in range(trial_count):
         for side in (range(2) if index % 2 == 0 else reversed(range(2))):
             worker = workers[side]
             worker.stdin.write("trial\n")
             worker.stdin.flush()
-            results[side].append(receive(worker, 30))
+            row = receive(worker, 30)
+            assert row["cpu"] == selected_cpu
+            row["phase"] = "cold" if index < cold_pairs else "resident"
+            results[side].append(row)
     assert len({row["digest"] for variants in results for row in variants}) == 1
 except (AssertionError, BrokenPipeError, OSError, RuntimeError, ValueError):
     error_count += 1
